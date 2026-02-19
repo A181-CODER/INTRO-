@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KING ABDO - Golden Welding</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #000;
+            overflow: hidden;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Arial', sans-serif;
+        }
+
+        canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+        }
+
+        #restartBtn {
+            position: fixed;
+            bottom: 40px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: transparent;
+            border: 2px solid #FFD700;
+            color: #FFD700;
+            padding: 12px 30px;
+            font-size: 18px;
+            cursor: pointer;
+            border-radius: 30px;
+            z-index: 10;
+            opacity: 0;
+            transition: all 0.5s;
+            font-weight: bold;
+            letter-spacing: 2px;
+        }
+
+        #restartBtn:hover {
+            background: #FFD700;
+            color: #000;
+        }
+
+        #restartBtn.show {
+            opacity: 1;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    <button id="restartBtn" onclick="restart()">إعادة التشغيل ⚡</button>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const restartBtn = document.getElementById('restartBtn');
+
+        let W, H;
+        let sparks = [];
+        let glowParticles = [];
+        let trailPoints = [];
+        let textPoints = [];
+        let currentPointIndex = 0;
+        let weldingSpeed = 3;
+        let animationId;
+        let phase = 'welding'; // 'welding', 'glowing', 'done'
+        let glowIntensity = 0;
+        let time = 0;
+        let drips = [];
+        let smokeParticles = [];
+        let revealedSegments = [];
+        let weldX = 0, weldY = 0;
+        let heatMap = [];
+        let completionTime = 0;
+        let flickerTime = 0;
+
+        function resize() {
+            W = canvas.width = window.innerWidth;
+            H = canvas.height = window.innerHeight;
+        }
+
+        window.addEventListener('resize', () => {
+            resize();
+            if (phase !== 'welding') {
+                getTextPoints();
+            }
+        });
+
+        resize();
+
+        function getTextPoints() {
+            const offCanvas = document.createElement('canvas');
+            offCanvas.width = W;
+            offCanvas.height = H;
+            const offCtx = offCanvas.getContext('2d');
+
+            let fontSize = Math.min(W / 6, 150);
+            offCtx.font = `bold ${fontSize}px Arial`;
+            offCtx.textAlign = 'center';
+            offCtx.textBaseline = 'middle';
+            offCtx.fillStyle = '#fff';
+            offCtx.fillText('KING ABDO', W / 2, H / 2);
+
+            const imageData = offCtx.getImageData(0, 0, W, H);
+            const data = imageData.data;
+            textPoints = [];
+
+            const step = 4;
+            for (let y = 0; y < H; y += step) {
+                for (let x = 0; x < W; x += step) {
+                    const i = (y * W + x) * 4;
+                    if (data[i + 3] > 128) {
+                        textPoints.push({ x, y });
+                    }
+                }
+            }
+
+            // Sort points to create a welding path
+            sortPointsForWelding();
+        }
+
+        function sortPointsForWelding() {
+            if (textPoints.length === 0) return;
+
+            // Create a path that follows the text outline
+            const sorted = [];
+            const used = new Set();
+
+            // Start from leftmost point
+            let minX = Infinity, startIdx = 0;
+            textPoints.forEach((p, i) => {
+                if (p.x < minX) {
+                    minX = p.x;
+                    startIdx = i;
+                }
+            });
+
+            sorted.push(textPoints[startIdx]);
+            used.add(startIdx);
+
+            // Nearest neighbor with some randomness for natural look
+            let current = textPoints[startIdx];
+            const totalPoints = Math.min(textPoints.length, 2000);
+
+            // Sample points if too many
+            let sampledPoints = textPoints;
+            if (textPoints.length > totalPoints) {
+                const step = Math.floor(textPoints.length / totalPoints);
+                sampledPoints = [];
+                for (let i = 0; i < textPoints.length; i += step) {
+                    sampledPoints.push(textPoints[i]);
+                }
+            }
+
+            textPoints = sampledPoints;
+            used.clear();
+            sorted.length = 0;
+
+            // Re-find start
+            minX = Infinity;
+            startIdx = 0;
+            textPoints.forEach((p, i) => {
+                if (p.x < minX) {
+                    minX = p.x;
+                    startIdx = i;
+                }
+            });
+
+            sorted.push(textPoints[startIdx]);
+            used.add(startIdx);
+            current = textPoints[startIdx];
+
+            while (sorted.length < textPoints.length) {
+                let bestDist = Infinity;
+                let bestIdx = -1;
+
+                for (let i = 0; i < textPoints.length; i++) {
+                    if (used.has(i)) continue;
+                    const dx = textPoints[i].x - current.x;
+                    const dy = textPoints[i].y - current.y;
+                    const dist = dx * dx + dy * dy;
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        bestIdx = i;
+                    }
+                }
+
+                if (bestIdx === -1) break;
+                sorted.push(textPoints[bestIdx]);
+                used.add(bestIdx);
+                current = textPoints[bestIdx];
+            }
+
+            textPoints = sorted;
+        }
+
+        // Spark class
+        class Spark {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 8 + 2;
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed - Math.random() * 3;
+                this.life = 1;
+                this.decay = Math.random() * 0.03 + 0.015;
+                this.size = Math.random() * 3 + 1;
+                this.gravity = 0.15;
+                const colors = ['#FFD700', '#FFA500', '#FF8C00', '#FFED4E', '#FFF8DC', '#FFFFFF'];
+                this.color = colors[Math.floor(Math.random() * colors.length)];
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += this.gravity;
+                this.vx *= 0.99;
+                this.life -= this.decay;
+                this.size *= 0.98;
+            }
+
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = this.life;
+                ctx.fillStyle = this.color;
+                ctx.shadowColor = this.color;
+                ctx.shadowBlur = 8;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        // Molten drip
+        class Drip {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vy = Math.random() * 0.5 + 0.3;
+                this.size = Math.random() * 3 + 2;
+                this.life = 1;
+                this.decay = 0.008;
+            }
+
+            update() {
+                this.y += this.vy;
+                this.vy += 0.05;
+                this.life -= this.decay;
+                this.size *= 0.999;
+            }
+
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = this.life * 0.8;
+                const gradient = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, this.size);
+                gradient.addColorStop(0, '#FFFFFF');
+                gradient.addColorStop(0.3, '#FFD700');
+                gradient.addColorStop(0.7, '#FF8C00');
+                gradient.addColorStop(1, 'transparent');
+                ctx.fillStyle = gradient;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        // Smoke
+        class Smoke {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * 1;
+                this.vy = -Math.random() * 2 - 0.5;
+                this.life = 1;
+                this.decay = 0.01;
+                this.size = Math.random() * 10 + 5;
+                this.growRate = Math.random() * 0.3 + 0.1;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life -= this.decay;
+                this.size += this.growRate;
+                this.vx += (Math.random() - 0.5) * 0.1;
+            }
+
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = this.life * 0.15;
+                ctx.fillStyle = '#888';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        function createSparks(x, y, count) {
+            for (let i = 0; i < count; i++) {
+                sparks.push(new Spark(x, y));
+            }
+        }
+
+        function init() {
+            sparks = [];
+            glowParticles = [];
+            trailPoints = [];
+            drips = [];
+            smokeParticles = [];
+            revealedSegments = [];
+            heatMap = [];
+            currentPointIndex = 0;
+            phase = 'welding';
+            glowIntensity = 0;
+            time = 0;
+            completionTime = 0;
+            flickerTime = 0;
+            restartBtn.classList.remove('show');
+            getTextPoints();
+        }
+
+        function drawWeldingTorch(x, y) {
+            // Bright welding point
+            const gradient = ctx.createRadialGradient(x, y, 0, x, y, 40);
+            gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
+            gradient.addColorStop(0.1, 'rgba(255, 255, 200, 0.9)');
+            gradient.addColorStop(0.3, 'rgba(255, 215, 0, 0.6)');
+            gradient.addColorStop(0.5, 'rgba(255, 140, 0, 0.3)');
+            gradient.addColorStop(1, 'transparent');
+            ctx.fillStyle = gradient;
+            ctx.beginPath();
+            ctx.arc(x, y, 40, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Inner intense white
+            const inner = ctx.createRadialGradient(x, y, 0, x, y, 8);
+            inner.addColorStop(0, 'rgba(255, 255, 255, 1)');
+            inner.addColorStop(0.5, 'rgba(200, 220, 255, 0.8)');
+            inner.addColorStop(1, 'transparent');
+            ctx.fillStyle = inner;
+            ctx.beginPath();
+            ctx.arc(x, y, 8, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Electric arc flicker
+            if (Math.random() > 0.3) {
+                ctx.save();
+                ctx.strokeStyle = `rgba(200, 220, 255, ${Math.random() * 0.5 + 0.3})`;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(x, y);
+                let arcX = x, arcY = y;
+                for (let i = 0; i < 5; i++) {
+                    arcX += (Math.random() - 0.5) * 20;
+                    arcY += (Math.random() - 0.5) * 20;
+                    ctx.lineTo(arcX, arcY);
+                }
+                ctx.stroke();
+                ctx.restore();
+            }
+        }
+
+        function drawRevealedText() {
+            // Draw welded trail with golden glow
+            for (let i = 0; i < revealedSegments.length; i++) {
+                const seg = revealedSegments[i];
+                const age = time - seg.time;
+                const heat = Math.max(0, 1 - age / 120);
+
+                ctx.save();
+
+                // Outer glow
+                ctx.shadowColor = heat > 0.5 ? '#FFFFFF' : '#FFD700';
+                ctx.shadowBlur = 15 + heat * 20;
+                ctx.fillStyle = heat > 0.7
+                    ? `rgba(255, 255, 255, ${0.8 + Math.sin(time * 0.3) * 0.1})`
+                    : heat > 0.3
+                        ? `rgba(255, ${180 + heat * 75}, 0, 0.9)`
+                        : `rgba(255, 215, 0, ${0.7 + Math.sin(time * 0.05 + i * 0.01) * 0.1})`;
+
+                ctx.beginPath();
+                ctx.arc(seg.x, seg.y, 2.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        function drawFinalGlow() {
+            flickerTime += 0.02;
+            const flicker = 0.85 + Math.sin(flickerTime * 3) * 0.05 + Math.sin(flickerTime * 7) * 0.03;
+
+            // Draw all text points with golden glow
+            const offCanvas = document.createElement('canvas');
+            offCanvas.width = W;
+            offCanvas.height = H;
+            const offCtx = offCanvas.getContext('2d');
+
+            let fontSize = Math.min(W / 6, 150);
+            offCtx.font = `bold ${fontSize}px Arial`;
+            offCtx.textAlign = 'center';
+            offCtx.textBaseline = 'middle';
+
+            // Golden text
+            const textGrad = offCtx.createLinearGradient(W / 2 - 300, H / 2 - 50, W / 2 + 300, H / 2 + 50);
+            textGrad.addColorStop(0, '#B8860B');
+            textGrad.addColorStop(0.2, '#FFD700');
+            textGrad.addColorStop(0.4, '#FFED4E');
+            textGrad.addColorStop(0.5, '#FFF8DC');
+            textGrad.addColorStop(0.6, '#FFED4E');
+            textGrad.addColorStop(0.8, '#FFD700');
+            textGrad.addColorStop(1, '#B8860B');
+            offCtx.fillStyle = textGrad;
+            offCtx.fillText('KING ABDO', W / 2, H / 2);
+
+            // Draw on main canvas with glow
+            ctx.save();
+            ctx.globalAlpha = glowIntensity * flicker;
+            ctx.shadowColor = '#FFD700';
+            ctx.shadowBlur = 30 + Math.sin(flickerTime * 2) * 10;
+            ctx.drawImage(offCanvas, 0, 0);
+            ctx.restore();
+
+            // Extra glow layer
+            ctx.save();
+            ctx.globalAlpha = glowIntensity * 0.3 * flicker;
+            ctx.shadowColor = '#FFA500';
+            ctx.shadowBlur = 60;
+            ctx.drawImage(offCanvas, 0, 0);
+            ctx.restore();
+
+            // Ambient golden particles floating around text
+            if (Math.random() > 0.7) {
+                const angle = Math.random() * Math.PI * 2;
+                const radius = Math.random() * 250 + 100;
+                glowParticles.push({
+                    x: W / 2 + Math.cos(angle) * radius,
+                    y: H / 2 + Math.sin(angle) * radius * 0.4,
+                    vx: (Math.random() - 0.5) * 0.5,
+                    vy: -Math.random() * 0.5 - 0.2,
+                    life: 1,
+                    size: Math.random() * 3 + 1
+                });
+            }
+
+            for (let i = glowParticles.length - 1; i >= 0; i--) {
+                const p = glowParticles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.life -= 0.01;
+                if (p.life <= 0) {
+                    glowParticles.splice(i, 1);
+                    continue;
+                }
+                ctx.save();
+                ctx.globalAlpha = p.life * 0.6;
+                ctx.fillStyle = '#FFD700';
+                ctx.shadowColor = '#FFD700';
+                ctx.shadowBlur = 10;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        function animate() {
+            animationId = requestAnimationFrame(animate);
+            time++;
+
+            // Fade effect for trails
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.1)';
+            ctx.fillRect(0, 0, W, H);
+
+            if (phase === 'welding' && textPoints.length > 0) {
+                // Move welding point along text
+                const pointsPerFrame = Math.max(3, Math.floor(textPoints.length / 400));
+
+                for (let p = 0; p < pointsPerFrame && currentPointIndex < textPoints.length; p++) {
+                    const point = textPoints[currentPointIndex];
+                    weldX = point.x;
+                    weldY = point.y;
+
+                    revealedSegments.push({
+                        x: point.x,
+                        y: point.y,
+                        time: time
+                    });
+
+                    // Heat tracking
+                    heatMap.push({ x: point.x, y: point.y, time: time });
+
+                    currentPointIndex++;
+                }
+
+                // Draw revealed golden text
+                drawRevealedText();
+
+                // Draw welding torch at current position
+                drawWeldingTorch(weldX, weldY);
+
+                // Create sparks at welding point
+                if (time % 2 === 0) {
+                    createSparks(weldX, weldY, Math.floor(Math.random() * 5) + 3);
+                }
+
+                // Occasional drips
+                if (Math.random() > 0.92) {
+                    drips.push(new Drip(weldX, weldY));
+                }
+
+                // Smoke
+                if (Math.random() > 0.7) {
+                    smokeParticles.push(new Smoke(weldX, weldY - 10));
+                }
+
+                // Check if welding is complete
+                if (currentPointIndex >= textPoints.length) {
+                    phase = 'glowing';
+                    completionTime = time;
+                }
+            }
+
+            if (phase === 'glowing') {
+                // Clear more to transition
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.05)';
+                ctx.fillRect(0, 0, W, H);
+
+                glowIntensity = Math.min(1, (time - completionTime) / 100);
+
+                drawFinalGlow();
+
+                // Still show some remaining revealed segments fading
+                if (glowIntensity < 0.5) {
+                    drawRevealedText();
+                }
+
+                if (glowIntensity >= 1 && time - completionTime > 150) {
+                    phase = 'done';
+                    restartBtn.classList.add('show');
+                }
+            }
+
+            if (phase === 'done') {
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.05)';
+                ctx.fillRect(0, 0, W, H);
+                drawFinalGlow();
+            }
+
+            // Update and draw sparks
+            for (let i = sparks.length - 1; i >= 0; i--) {
+                sparks[i].update();
+                sparks[i].draw();
+                if (sparks[i].life <= 0) sparks.splice(i, 1);
+            }
+
+            // Update and draw drips
+            for (let i = drips.length - 1; i >= 0; i--) {
+                drips[i].update();
+                drips[i].draw();
+                if (drips[i].life <= 0) drips.splice(i, 1);
+            }
+
+            // Update and draw smoke
+            for (let i = smokeParticles.length - 1; i >= 0; i--) {
+                smokeParticles[i].update();
+                smokeParticles[i].draw();
+                if (smokeParticles[i].life <= 0) smokeParticles.splice(i, 1);
+            }
+
+            // Ambient corner vignette
+            const vignette = ctx.createRadialGradient(W / 2, H / 2, W * 0.3, W / 2, H / 2, W * 0.7);
+            vignette.addColorStop(0, 'transparent');
+            vignette.addColorStop(1, 'rgba(0, 0, 0, 0.3)');
+            ctx.fillStyle = vignette;
+            ctx.fillRect(0, 0, W, H);
+        }
+
+        function restart() {
+            cancelAnimationFrame(animationId);
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, W, H);
+            init();
+            animate();
+        }
+
+        // Audio context for welding sound (optional subtle effect)
+        function playWeldSound() {
+            try {
+                const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                const oscillator = audioCtx.createOscillator();
+                const gainNode = audioCtx.createGain();
+
+                oscillator.type = 'sawtooth';
+                oscillator.frequency.setValueAtTime(80, audioCtx.currentTime);
+                gainNode.gain.setValueAtTime(0.02, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 2);
+
+                oscillator.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+
+                oscillator.start();
+                oscillator.stop(audioCtx.currentTime + 2);
+            } catch (e) { }
+        }
+
+        // Start
+        init();
+        animate();
+
+        // Try to play sound on first interaction
+        document.addEventListener('click', playWeldSound, { once: true });
+    </script>
+</body>
+</html>
